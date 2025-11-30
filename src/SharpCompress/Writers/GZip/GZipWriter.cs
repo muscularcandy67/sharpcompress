@@ -44,10 +44,38 @@ public sealed class GZipWriter : AbstractWriter
         {
             throw new ArgumentException("Can only write a single stream to a GZip file.");
         }
+
+        var sourceSize = source.CanSeek ? source.Length - source.Position : -1;
+        OnEntryWriteBegin(filename, sourceSize);
+
         var stream = (GZipStream)OutputStream;
         stream.FileName = filename;
         stream.LastModified = modificationTime;
-        source.CopyTo(stream);
+
+        var progressReportingInterval = 8192; // Report every 8KB
+        var bytesRead = 0L;
+        var iterations = 0;
+
+        var buffer = new byte[8192];
+        int read;
+        while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            stream.Write(buffer, 0, read);
+            bytesRead += read;
+            iterations++;
+
+            if (bytesRead % progressReportingInterval < buffer.Length)
+            {
+                var progress = new WriterProgress(filename, bytesRead, sourceSize, iterations);
+                OnEntryWriteProgress(progress);
+            }
+        }
+
+        // Final progress report
+        var finalProgress = new WriterProgress(filename, bytesRead, sourceSize, iterations);
+        OnEntryWriteProgress(finalProgress);
+        OnEntryWriteEnd(filename, bytesRead, 0); // Compressed size not available until dispose
+
         _wroteToStream = true;
     }
 

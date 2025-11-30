@@ -84,8 +84,35 @@ public class ZipWriter : AbstractWriter
 
     public void Write(string entryPath, Stream source, ZipWriterEntryOptions zipWriterEntryOptions)
     {
-        using var output = WriteToStream(entryPath, zipWriterEntryOptions);
-        source.CopyTo(output);
+        var sourceSize = source.CanSeek ? source.Length - source.Position : -1;
+        OnEntryWriteBegin(entryPath, sourceSize);
+
+        var progressReportingInterval = 8192; // Report every 8KB
+        var bytesRead = 0L;
+        var iterations = 0;
+
+        using (var output = WriteToStream(entryPath, zipWriterEntryOptions))
+        {
+            var buffer = new byte[8192];
+            int read;
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                output.Write(buffer, 0, read);
+                bytesRead += read;
+                iterations++;
+
+                if (bytesRead % progressReportingInterval < buffer.Length)
+                {
+                    var progress = new WriterProgress(entryPath, bytesRead, sourceSize, iterations);
+                    OnEntryWriteProgress(progress);
+                }
+            }
+        }
+
+        // Final progress report and completion
+        var finalProgress = new WriterProgress(entryPath, bytesRead, sourceSize, iterations);
+        OnEntryWriteProgress(finalProgress);
+        OnEntryWriteEnd(entryPath, bytesRead, 0); // Compressed size will be updated in Dispose of ZipWritingStream
     }
 
     public Stream WriteToStream(string entryPath, ZipWriterEntryOptions options)
@@ -156,8 +183,10 @@ public class ZipWriter : AbstractWriter
             return; // Skip empty or root directory
         }
 
+        OnEntryWriteBegin(normalizedName, 0);
         var options = new ZipWriterEntryOptions { ModificationDateTime = modificationTime };
         WriteDirectoryEntry(normalizedName, options);
+        OnEntryWriteEnd(normalizedName, 0, 0);
     }
 
     public override Task WriteDirectoryAsync(

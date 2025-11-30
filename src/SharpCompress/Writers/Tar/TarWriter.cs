@@ -93,12 +93,16 @@ public class TarWriter : AbstractWriter
             return; // Skip empty or root directory
         }
 
+        OnEntryWriteBegin(normalizedName, 0);
+
         var header = new TarHeader(WriterOptions.ArchiveEncoding);
         header.LastModifiedTime = modificationTime ?? TarHeader.EPOCH;
         header.Name = normalizedName;
         header.Size = 0;
         header.EntryType = EntryType.Directory;
         header.Write(OutputStream);
+
+        OnEntryWriteEnd(normalizedName, 0, 0);
     }
 
     public override async Task WriteDirectoryAsync(
@@ -122,13 +126,65 @@ public class TarWriter : AbstractWriter
         var realSize = size ?? source.Length;
 
         var header = new TarHeader(WriterOptions.ArchiveEncoding);
+        var normalizedName = NormalizeFilename(filename);
 
         header.LastModifiedTime = modificationTime ?? TarHeader.EPOCH;
-        header.Name = NormalizeFilename(filename);
+        header.Name = normalizedName;
         header.Size = realSize;
+
+        OnEntryWriteBegin(normalizedName, realSize);
         header.Write(OutputStream);
-        size = source.TransferTo(OutputStream, realSize);
+
+        size = TransferToWithProgress(source, OutputStream, realSize, normalizedName);
         PadTo512(size.Value);
+
+        OnEntryWriteEnd(normalizedName, size.Value, size.Value); // TAR doesn't compress
+    }
+
+    private long TransferToWithProgress(Stream source, Stream destination, long maxLength, string entryName)
+    {
+        const int bufferSize = 8192;
+        var buffer = new byte[bufferSize];
+        var maxReadSize = bufferSize;
+        long total = 0;
+        var iterations = 0;
+        var remaining = maxLength;
+
+        if (remaining < maxReadSize)
+        {
+            maxReadSize = (int)remaining;
+        }
+
+        while (remaining > 0)
+        {
+            var count = source.Read(buffer, 0, maxReadSize);
+            if (count == 0)
+            {
+                break;
+            }
+
+            destination.Write(buffer, 0, count);
+            total += count;
+            remaining -= count;
+            iterations++;
+
+            if (total % (bufferSize * 4) < bufferSize) // Report every ~32KB
+            {
+                var progress = new WriterProgress(entryName, total, maxLength, iterations);
+                OnEntryWriteProgress(progress);
+            }
+
+            if (remaining < maxReadSize)
+            {
+                maxReadSize = (int)remaining;
+            }
+        }
+
+        // Final progress report
+        var finalProgress = new WriterProgress(entryName, total, maxLength, iterations);
+        OnEntryWriteProgress(finalProgress);
+
+        return total;
     }
 
     public override async Task WriteAsync(
@@ -154,15 +210,72 @@ public class TarWriter : AbstractWriter
         var realSize = size ?? source.Length;
 
         var header = new TarHeader(WriterOptions.ArchiveEncoding);
+        var normalizedName = NormalizeFilename(filename);
 
         header.LastModifiedTime = modificationTime ?? TarHeader.EPOCH;
-        header.Name = NormalizeFilename(filename);
+        header.Name = normalizedName;
         header.Size = realSize;
+
+        OnEntryWriteBegin(normalizedName, realSize);
         header.Write(OutputStream);
-        var written = await source
-            .TransferToAsync(OutputStream, realSize, cancellationToken)
+
+        var written = await TransferToWithProgressAsync(source, OutputStream, realSize, normalizedName, cancellationToken)
             .ConfigureAwait(false);
         PadTo512(written);
+
+        OnEntryWriteEnd(normalizedName, written, written); // TAR doesn't compress
+    }
+
+    private async Task<long> TransferToWithProgressAsync(
+        Stream source,
+        Stream destination,
+        long maxLength,
+        string entryName,
+        CancellationToken cancellationToken
+    )
+    {
+        const int bufferSize = 8192;
+        var buffer = new byte[bufferSize];
+        var maxReadSize = bufferSize;
+        long total = 0;
+        var iterations = 0;
+        var remaining = maxLength;
+
+        if (remaining < maxReadSize)
+        {
+            maxReadSize = (int)remaining;
+        }
+
+        while (remaining > 0)
+        {
+            var count = await source.ReadAsync(buffer, 0, maxReadSize, cancellationToken).ConfigureAwait(false);
+            if (count == 0)
+            {
+                break;
+            }
+
+            await destination.WriteAsync(buffer, 0, count, cancellationToken).ConfigureAwait(false);
+            total += count;
+            remaining -= count;
+            iterations++;
+
+            if (total % (bufferSize * 4) < bufferSize) // Report every ~32KB
+            {
+                var progress = new WriterProgress(entryName, total, maxLength, iterations);
+                OnEntryWriteProgress(progress);
+            }
+
+            if (remaining < maxReadSize)
+            {
+                maxReadSize = (int)remaining;
+            }
+        }
+
+        // Final progress report
+        var finalProgress = new WriterProgress(entryName, total, maxLength, iterations);
+        OnEntryWriteProgress(finalProgress);
+
+        return total;
     }
 
     private void PadTo512(long size)

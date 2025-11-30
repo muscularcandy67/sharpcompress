@@ -22,6 +22,30 @@ public abstract class AbstractWriter(ArchiveType type, WriterOptions writerOptio
 
     protected WriterOptions WriterOptions { get; } = writerOptions;
 
+    /// <summary>
+    /// Event raised when writing of an entry begins
+    /// </summary>
+    public event EventHandler<EntryWriteBeginEventArgs>? EntryWriteBegin;
+
+    /// <summary>
+    /// Event raised during writing to report progress
+    /// </summary>
+    public event EventHandler<EntryWriteProgressEventArgs>? EntryWriteProgress;
+
+    /// <summary>
+    /// Event raised when writing of an entry completes
+    /// </summary>
+    public event EventHandler<EntryWriteEndEventArgs>? EntryWriteEnd;
+
+    protected void OnEntryWriteBegin(string entryName, long size) =>
+        EntryWriteBegin?.Invoke(this, new EntryWriteBeginEventArgs(entryName, size));
+
+    protected void OnEntryWriteProgress(WriterProgress progress) =>
+        EntryWriteProgress?.Invoke(this, new EntryWriteProgressEventArgs(progress));
+
+    protected void OnEntryWriteEnd(string entryName, long bytesWritten, long compressedSize) =>
+        EntryWriteEnd?.Invoke(this, new EntryWriteEndEventArgs(entryName, bytesWritten, compressedSize));
+
     public abstract void Write(string filename, Stream source, DateTime? modificationTime);
 
     public virtual async Task WriteAsync(
